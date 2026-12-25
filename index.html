@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Ortho POTS Tracker</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="app-header">
+      <div class="header-row">
+        <div>
+          <h1 class="app-title">Ortho POTS Tracker</h1>
+          <div id="header-subtitle" class="app-subtitle">Загрузка...</div>
+        </div>
+        <span id="course-badge" class="badge badge-muted">+07:00</span>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="probe">Проба</button>
+        <button class="tab-btn" data-tab="history">История</button>
+        <button class="tab-btn" data-tab="analytics">Анализ 14д</button>
+        <button class="tab-btn" data-tab="settings">Настройки</button>
+      </nav>
+    </header>
+
+    <main class="app-main">
+      <div id="auth-banner" class="banner banner-warn hidden"></div>
+
+      <!-- TAB 1: ПРОБА -->
+      <section id="tab-probe" class="tab-panel active">
+        <div class="card">
+          <div class="mode-switch">
+            <button id="mode-ortho" class="seg-btn active" type="button">Ортопроба (full_ortho)</button>
+            <button id="mode-adhoc" class="seg-btn" type="button">⚡ Криз (ad_hoc)</button>
+          </div>
+
+          <div id="ortho-session-bar" class="session-bar">
+            <div>
+              <span class="muted">Сессия:</span>
+              <code id="active-session-id">—</code>
+            </div>
+            <button id="btn-new-session" class="btn-link" type="button">Новая проба</button>
+          </div>
+
+          <div id="phase-block">
+            <div id="phase-pills" class="phase-pills"></div>
+            <div class="timer-box">
+              <div>
+                <div id="timer-hint" class="timer-hint">Спокойно лежите 5 минут до замера</div>
+                <div id="timer-display" class="timer-display">05:00</div>
+              </div>
+              <div class="timer-actions">
+                <button id="btn-timer-toggle" class="btn btn-secondary" type="button">Старт</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="adhoc-posture-block" class="hidden">
+            <label class="field-label">Поза во время криза</label>
+            <div id="posture-pills" class="chip-grid"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <label class="field-label" for="quick-line">Быстрый ввод одной строкой (САД ДАД ЧСС [SpO2])</label>
+          <input id="quick-line" class="input" type="text" inputmode="numeric" placeholder="Например: 128 77 107" />
+
+          <div class="vitals-grid">
+            <div>
+              <label class="field-label" for="inp-sbp">САД *</label>
+              <input id="inp-sbp" class="input input-lg" type="number" inputmode="numeric" placeholder="120" />
+            </div>
+            <div>
+              <label class="field-label" for="inp-dbp">ДАД *</label>
+              <input id="inp-dbp" class="input input-lg" type="number" inputmode="numeric" placeholder="80" />
+            </div>
+            <div>
+              <label class="field-label" for="inp-hr">ЧСС *</label>
+              <input id="inp-hr" class="input input-lg" type="number" inputmode="numeric" placeholder="72" />
+            </div>
+          </div>
+
+          <div id="live-delta-box" class="delta-preview hidden"></div>
+        </div>
+
+        <div class="card">
+          <label class="field-label">Симптомы (мультивыбор)</label>
+          <div id="symptoms-chips" class="chip-grid"></div>
+
+          <label class="field-label mt-12">Выраженность состояния (0–10)</label>
+          <div id="severity-pills" class="severity-row"></div>
+
+          <label class="field-label mt-12">Контекст</label>
+          <div id="context-chips" class="chip-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="optional-header">
+            <span class="field-label mb-0">Дополнительно (опционально)</span>
+            <button id="btn-toggle-optional" class="btn-link" type="button">Показать / скрыть</button>
+          </div>
+          <div id="optional-fields" class="optional-body hidden">
+            <div class="vitals-grid mt-8">
+              <div>
+                <label class="field-label" for="inp-spo2">SpO2 %</label>
+                <input id="inp-spo2" class="input" type="number" inputmode="numeric" placeholder="98" />
+              </div>
+              <div>
+                <label class="field-label" for="inp-rmssd">rMSSD мс</label>
+                <input id="inp-rmssd" class="input" type="number" inputmode="decimal" placeholder="—" />
+              </div>
+              <div>
+                <label class="field-label" for="inp-sdnn">SDNN мс</label>
+                <input id="inp-sdnn" class="input" type="number" inputmode="decimal" placeholder="—" />
+              </div>
+            </div>
+
+            <div class="two-col mt-8">
+              <div>
+                <label class="field-label" for="inp-sleep">Сон (часы)</label>
+                <input id="inp-sleep" class="input" type="number" step="0.5" inputmode="decimal" placeholder="7.5" />
+              </div>
+              <div>
+                <label class="field-label" for="inp-hydration">Вода / электролиты</label>
+                <input id="inp-hydration" class="input" type="text" placeholder="500 мл + регидрон" />
+              </div>
+            </div>
+
+            <label class="field-label mt-8">Триггеры за 24ч</label>
+            <div id="triggers-chips" class="chip-grid"></div>
+
+            <label class="field-label mt-8" for="inp-meds">Препараты / добавки</label>
+            <input id="inp-meds" class="input" type="text" placeholder="Например: Стрезам 50мг 3ч назад или нет" />
+
+            <label class="field-label mt-8" for="inp-notes">Заметка</label>
+            <input id="inp-notes" class="input" type="text" placeholder="Короткий комментарий" />
+          </div>
+        </div>
+
+        <div class="action-bar">
+          <button id="btn-save-record" class="btn btn-primary btn-block" type="button">Сохранить замер</button>
+        </div>
+      </section>
+
+      <!-- TAB 2: ИСТОРИЯ -->
+      <section id="tab-history" class="tab-panel">
+        <div class="card">
+          <div class="header-row">
+            <h2 class="card-title">История замеров</h2>
+            <button id="btn-refresh-history" class="btn-link" type="button">Обновить</button>
+          </div>
+          <div id="history-list" class="history-list">Загрузка...</div>
+        </div>
+      </section>
+
+      <!-- TAB 3: АНАЛИЗ 14Д -->
+      <section id="tab-analytics" class="tab-panel">
+        <div id="analytics-content">Загрузка аналитики...</div>
+      </section>
+
+      <!-- TAB 4: НАСТРОЙКИ -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="card">
+          <h2 class="card-title">Напоминания на 14 дней (+07:00)</h2>
+          <label class="switch-row">
+            <span>Включить напоминания в Telegram</span>
+            <input id="set-enabled" type="checkbox" />
+          </label>
+          <div class="two-col mt-8">
+            <div>
+              <label class="field-label" for="set-start-date">Старт курса</label>
+              <input id="set-start-date" class="input" type="date" />
+            </div>
+            <div>
+              <label class="field-label" for="set-course-days">Дней курса</label>
+              <input id="set-course-days" class="input" type="number" min="1" max="30" />
+            </div>
+          </div>
+          <div class="vitals-grid mt-8">
+            <div>
+              <label class="field-label" for="set-morning">Утро</label>
+              <input id="set-morning" class="input" type="time" />
+            </div>
+            <div>
+              <label class="field-label" for="set-midday">Обед</label>
+              <input id="set-midday" class="input" type="time" />
+            </div>
+            <div>
+              <label class="field-label" for="set-evening">Вечер</label>
+              <input id="set-evening" class="input" type="time" />
+            </div>
+          </div>
+          <div class="btn-row mt-12">
+            <button id="btn-save-settings" class="btn btn-primary" type="button">Сохранить</button>
+            <button id="btn-test-reminder" class="btn btn-secondary" type="button">Тест в бот</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
