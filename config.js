@@ -61,7 +61,7 @@ export const CLASSIFICATION_LABELS = {
   hyperadrenergic_pots_pattern: 'Гиперадренергический POTS-паттерн',
   pots_pattern_classic: 'Классический POTS-паттерн (ΔЧСС ≥ +30)',
   orthostatic_hypotension: 'Ортостатическая гипотензия (OH)',
-  orthostatic_hypertension_only: 'Ортостатическая гипертензия (ΔСАД ≥ +10)',
+  orthostatic_hypertension_only: 'Ортостатическая гипертензия (ΔСАД ≥ +20)',
   normal_orthostatic_response: 'Нормальная ортостатическая реакция',
   incomplete: 'Неполная проба',
 };
