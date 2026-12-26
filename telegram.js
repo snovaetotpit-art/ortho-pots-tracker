@@ -1,19 +1,108 @@
 /**
  * telegram.js — Интеграция с window.Telegram.WebApp:
- * тема, viewportStableHeight, safeAreaInset + contentSafeAreaInset, HapticFeedback.
+ * тема, viewportStableHeight, safeAreaInset + contentSafeAreaInset,
+ * HapticFeedback и безопасное хранение сессионного токена (SecureStorage / sessionStorage).
  */
 
-const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+const SESSION_STORE_KEY = 'ortho_pots_session_v1';
 
 export function getTelegramWebApp() {
-  return tg;
+  return window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
 }
 
 export function getRawInitData() {
+  const tg = getTelegramWebApp();
   return tg && typeof tg.initData === 'string' ? tg.initData : '';
 }
 
+export function closeMiniApp() {
+  const tg = getTelegramWebApp();
+  try {
+    if (tg && typeof tg.close === 'function') tg.close();
+  } catch (e) {}
+}
+
+function getSecureStorage() {
+  const tg = getTelegramWebApp();
+  if (
+    tg &&
+    tg.SecureStorage &&
+    typeof tg.SecureStorage.getItem === 'function' &&
+    typeof tg.SecureStorage.setItem === 'function'
+  ) {
+    return tg.SecureStorage;
+  }
+  return null;
+}
+
+function secureCall(method, ...args) {
+  return new Promise((resolve) => {
+    const ss = getSecureStorage();
+    if (!ss) {
+      resolve(null);
+      return;
+    }
+    let done = false;
+    const tid = setTimeout(() => {
+      if (!done) {
+        done = true;
+        resolve(null);
+      }
+    }, 800);
+    try {
+      ss[method](...args, (err, val) => {
+        if (done) return;
+        done = true;
+        clearTimeout(tid);
+        resolve(err ? null : val);
+      });
+    } catch (e) {
+      if (!done) {
+        done = true;
+        clearTimeout(tid);
+        resolve(null);
+      }
+    }
+  });
+}
+
+export async function saveSessionStore(data) {
+  const raw = JSON.stringify(data);
+  try {
+    window.sessionStorage.setItem(SESSION_STORE_KEY, raw);
+  } catch (e) {}
+  await secureCall('setItem', SESSION_STORE_KEY, raw);
+}
+
+export async function loadSessionStore() {
+  const fromSecure = await secureCall('getItem', SESSION_STORE_KEY);
+  const raw = fromSecure || (() => {
+    try {
+      return window.sessionStorage.getItem(SESSION_STORE_KEY);
+    } catch (e) {
+      return null;
+    }
+  })();
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    return null;
+  }
+}
+
+export async function clearSessionStore() {
+  try {
+    window.sessionStorage.removeItem(SESSION_STORE_KEY);
+  } catch (e) {}
+  const ss = getSecureStorage();
+  if (ss && typeof ss.removeItem === 'function') {
+    await secureCall('removeItem', SESSION_STORE_KEY);
+  }
+}
+
 function applyThemeParams() {
+  const tg = getTelegramWebApp();
   const root = document.documentElement.style;
   if (!tg || !tg.themeParams) return;
   const p = tg.themeParams;
@@ -30,6 +119,7 @@ function applyThemeParams() {
 }
 
 function applyViewportAndSafeArea() {
+  const tg = getTelegramWebApp();
   const root = document.documentElement.style;
   if (!tg) {
     root.setProperty('--app-height', window.innerHeight + 'px');
@@ -56,6 +146,7 @@ export function initTelegramUi() {
   applyThemeParams();
   applyViewportAndSafeArea();
 
+  const tg = getTelegramWebApp();
   if (!tg) return;
 
   try {
@@ -74,6 +165,7 @@ export function initTelegramUi() {
 }
 
 export function hapticImpact(style = 'light') {
+  const tg = getTelegramWebApp();
   try {
     if (tg && tg.HapticFeedback && typeof tg.HapticFeedback.impactOccurred === 'function') {
       tg.HapticFeedback.impactOccurred(style);
@@ -82,6 +174,7 @@ export function hapticImpact(style = 'light') {
 }
 
 export function hapticNotify(type = 'success') {
+  const tg = getTelegramWebApp();
   try {
     if (tg && tg.HapticFeedback && typeof tg.HapticFeedback.notificationOccurred === 'function') {
       tg.HapticFeedback.notificationOccurred(type);
