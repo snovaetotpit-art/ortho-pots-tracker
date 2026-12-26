@@ -6,7 +6,7 @@ import {
   TRIGGERS_24H_LIST,
   CLASSIFICATION_LABELS,
 } from './config.js';
-import { initTelegramUi, hapticImpact, hapticNotify } from './telegram.js';
+import { initTelegramUi, hapticImpact, hapticNotify, closeMiniApp } from './telegram.js';
 import { authenticate, apiCall } from './api.js';
 import { parseQuickLine, validateNumbers } from './parser.js';
 import { PhaseTimer, formatMmSs } from './timer.js';
@@ -45,6 +45,84 @@ function showToast(msg) {
   el.classList.remove('hidden');
   clearTimeout(showToast._tid);
   showToast._tid = setTimeout(() => el.classList.add('hidden'), 2800);
+}
+
+function getTodayPlus07() {
+  const shifted = new Date(Date.now() + 7 * 3600 * 1000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+function computeCourseDayClient(dateStr, startStr) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '') || !/^\d{4}-\d{2}-\d{2}$/.test(startStr || '')) {
+    return null;
+  }
+  const d1 = new Date(startStr + 'T00:00:00Z');
+  const d2 = new Date(dateStr + 'T00:00:00Z');
+  return Math.round((d2.getTime() - d1.getTime()) / 86400000) + 1;
+}
+
+function updateCourseBadge(settings) {
+  const badge = document.getElementById('course-badge');
+  if (!badge) return;
+  if (!settings || !settings.course_start_date) {
+    badge.textContent = '+07:00';
+    return;
+  }
+  const days = Number(settings.course_days) || 14;
+  const dayNum = computeCourseDayClient(getTodayPlus07(), settings.course_start_date);
+  if (dayNum !== null && dayNum >= 1 && dayNum <= days) {
+    badge.textContent = `День ${dayNum}/${days}`;
+  } else {
+    badge.textContent = '+07:00';
+  }
+}
+
+function renderCourseStartPreview() {
+  const el = document.getElementById('course-start-preview');
+  if (!el) return;
+  const startStr = document.getElementById('set-start-date').value;
+  const days = Number(document.getElementById('set-course-days').value) || 14;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startStr)) {
+    el.textContent = 'Укажите дату старта курса (можно задним числом).';
+    return;
+  }
+  const dayNum = computeCourseDayClient(getTodayPlus07(), startStr);
+  const endDate = new Date(new Date(startStr + 'T00:00:00Z').getTime() + (days - 1) * 86400000)
+    .toISOString()
+    .slice(0, 10);
+  if (dayNum < 1) {
+    el.textContent = `Курс стартует ${startStr} (через ${1 - dayNum} дн.), до ${endDate}.`;
+  } else if (dayNum <= days) {
+    el.textContent = `Сегодня: День ${dayNum} из ${days} (курс ${startStr} — ${endDate}). Существующие пробы будут пересчитаны.`;
+  } else {
+    el.textContent = `Курс ${startStr} — ${endDate} завершён (прошло ${dayNum - 1} дн.).`;
+  }
+}
+
+function showAuthError(err) {
+  const banner = document.getElementById('auth-banner');
+  const code = err && err.code;
+  const msg = String((err && err.message) || err || '');
+  const isStale = code === 'STALE_INIT_DATA' || msg.includes('STALE_INIT_DATA');
+
+  if (isStale) {
+    banner.innerHTML =
+      '<div>Сессия Telegram устарела (окно было открыто или свёрнуто слишком долго). Закройте Mini App и откройте его заново из бота.</div>' +
+      '<button id="btn-close-miniapp" class="btn btn-secondary mt-8" type="button">🔄 Закрыть Mini App</button>';
+    const closeBtn = document.getElementById('btn-close-miniapp');
+    if (closeBtn) closeBtn.addEventListener('click', closeMiniApp);
+  } else {
+    banner.textContent = msg;
+  }
+  banner.classList.remove('hidden');
+}
+
+function clearAuthError() {
+  const banner = document.getElementById('auth-banner');
+  if (banner) {
+    banner.innerHTML = '';
+    banner.classList.add('hidden');
+  }
 }
 
 function renderPhasePills() {
@@ -213,6 +291,7 @@ async function handleSaveRecord() {
     };
 
     const res = await apiCall('log_measurement', payload);
+    clearAuthError();
     hapticNotify('success');
     showToast('✅ Замер сохранён');
 
@@ -239,6 +318,9 @@ async function handleSaveRecord() {
     }
   } catch (err) {
     hapticNotify('error');
+    if (err.code === 'STALE_INIT_DATA' || String(err.message).includes('STALE_INIT_DATA')) {
+      showAuthError(err);
+    }
     showToast('Ошибка: ' + err.message);
   } finally {
     btn.disabled = false;
@@ -274,7 +356,7 @@ async function loadHistory() {
         blocks.push(`
           <div class="history-item">
             <div class="header-row">
-              <strong>${s.date_local} ${s.start_time_local}</strong>
+              <strong>${s.date_local} ${s.start_time_local}${s.course_day ? ` <span class="badge badge-muted">День ${s.course_day}</span>` : ''}</strong>
               <span class="badge ${badgeCls}">${clsLabel}</span>
             </div>
             <div class="muted mt-8">База: ${s.base_sbp || '—'}/${s.base_dbp || '—'} ЧСС ${s.base_hr || '—'} → Макс стоя: ${s.max_stand_sbp || '—'}/${s.max_stand_dbp || '—'} ЧСС ${s.max_stand_hr || '—'}</div>
@@ -310,9 +392,13 @@ async function loadAnalytics() {
   const wrap = document.getElementById('analytics-content');
   wrap.textContent = 'Загрузка аналитики...';
   try {
-    const a = await apiCall('get_analytics', { days: 14 });
+    const daysReq = (state.settings && Number(state.settings.course_days)) || 14;
+    const a = await apiCall('get_analytics', { days: daysReq });
     state.analytics = a;
-    const progressPct = Math.min(100, Math.round((a.daysTracked / a.courseDaysTarget) * 100));
+    const progressDays = (a.currentCourseDay !== null && a.currentCourseDay >= 1)
+      ? Math.min(a.currentCourseDay, a.courseDaysTarget)
+      : a.daysTracked;
+    const progressPct = Math.min(100, Math.round((progressDays / a.courseDaysTarget) * 100));
 
     const hrChart = renderDeltaChartSvg(
       a.series,
@@ -334,12 +420,17 @@ async function loadAnalytics() {
       ? a.topSymptoms.map((s) => `<span class="phase-mini">${s.tag} (${s.count})</span>`).join('')
       : '<span class="muted">Симптомы не отмечались</span>';
 
+    const courseMetaLine = a.courseStartDate
+      ? `Старт: ${a.courseStartDate} — ${a.courseEndDate} • ${a.currentCourseDay >= 1 ? `День ${a.currentCourseDay} из ${a.courseDaysTarget}` : 'Ожидание старта'}`
+      : `${a.daysTracked} / ${a.courseDaysTarget} дн.`;
+
     wrap.innerHTML = `
       <div class="card">
         <div class="header-row">
-          <strong>Прогресс 14-дневного курса</strong>
-          <span>${a.daysTracked} / ${a.courseDaysTarget} дн.</span>
+          <strong>Прогресс ${a.courseDaysTarget}-дневного курса</strong>
+          <span>${a.daysTracked} дн. с замерами</span>
         </div>
+        <div class="muted mt-8" style="font-size:12px;">${courseMetaLine}</div>
         <div class="progress-track"><div class="progress-fill" style="width:${progressPct}%"></div></div>
         <div class="muted">Ортопроб: ${a.totalSessions} (оценено ${a.evaluatedSessions}, план ${a.plannedSessions}) • Кризов ad_hoc: ${a.adHocCount}</div>
       </div>
@@ -382,8 +473,9 @@ async function loadAnalytics() {
     `;
 
     document.getElementById('btn-copy-summary').addEventListener('click', () => {
+      const courseStr = a.courseStartDate ? `старт ${a.courseStartDate}, день ${a.currentCourseDay}/${a.courseDaysTarget}` : `${a.daysTracked}/${a.courseDaysTarget} дн.`;
       const summaryText =
-        `Сводка ортостатических проб (${a.daysTracked}/${a.courseDaysTarget} дн., оценено ${a.evaluatedSessions} проб, ad_hoc ${a.adHocCount}):\n` +
+        `Сводка ортостатических проб (${courseStr}, оценено ${a.evaluatedSessions} проб, ad_hoc ${a.adHocCount}):\n` +
         `• ΔЧСС ≥ +30 уд/мин (без OH): ${a.counts.potsHrCount}/${a.evaluatedSessions} (${a.counts.potsHrPct}%)\n` +
         `• Гиперадренерг. подъём САД (ΔСАД ≥ +10 или САД ≥ 140): ${a.counts.hyperBpCount}/${a.evaluatedSessions} (${a.counts.hyperBpPct}%)\n` +
         `• Комбо-паттерн Hyperadrenergic POTS: ${a.counts.hyperPotsCount}/${a.evaluatedSessions} (${a.counts.hyperPotsPct}%)\n` +
@@ -401,14 +493,20 @@ async function loadAnalytics() {
 async function loadSettings() {
   try {
     const s = await apiCall('get_settings');
+    clearAuthError();
     state.settings = s;
-    document.getElementById('set-enabled').checked = s.reminders_enabled === 'true';
-    document.getElementById('set-start-date').value = s.course_start_date || '';
+    updateCourseBadge(s);
+    document.getElementById('set-enabled').checked = String(s.reminders_enabled).toLowerCase() === 'true';
+    document.getElementById('set-start-date').value = /^\d{4}-\d{2}-\d{2}$/.test(s.course_start_date || '') ? s.course_start_date : '';
     document.getElementById('set-course-days').value = s.course_days || 14;
-    document.getElementById('set-morning').value = s.reminder_morning || '11:15';
-    document.getElementById('set-midday').value = s.reminder_midday || '15:30';
-    document.getElementById('set-evening').value = s.reminder_evening || '20:30';
+    document.getElementById('set-morning').value = /^\d{2}:\d{2}$/.test(s.reminder_morning || '') ? s.reminder_morning : '11:30';
+    document.getElementById('set-midday').value = /^\d{2}:\d{2}$/.test(s.reminder_midday || '') ? s.reminder_midday : '16:00';
+    document.getElementById('set-evening').value = /^\d{2}:\d{2}$/.test(s.reminder_evening || '') ? s.reminder_evening : '23:30';
+    renderCourseStartPreview();
   } catch (err) {
+    if (err.code === 'STALE_INIT_DATA' || String(err.message).includes('STALE_INIT_DATA')) {
+      showAuthError(err);
+    }
     showToast('Ошибка настроек: ' + err.message);
   }
 }
@@ -465,9 +563,12 @@ function bindEvents() {
   document.getElementById('btn-save-record').addEventListener('click', handleSaveRecord);
   document.getElementById('btn-refresh-history').addEventListener('click', loadHistory);
 
+  document.getElementById('set-start-date').addEventListener('input', renderCourseStartPreview);
+  document.getElementById('set-course-days').addEventListener('input', renderCourseStartPreview);
+
   document.getElementById('btn-save-settings').addEventListener('click', async () => {
     try {
-      await apiCall('update_settings', {
+      const updated = await apiCall('update_settings', {
         reminders_enabled: document.getElementById('set-enabled').checked ? 'true' : 'false',
         course_start_date: document.getElementById('set-start-date').value,
         course_days: document.getElementById('set-course-days').value,
@@ -475,9 +576,16 @@ function bindEvents() {
         reminder_midday: document.getElementById('set-midday').value,
         reminder_evening: document.getElementById('set-evening').value,
       });
+      clearAuthError();
+      state.settings = updated;
+      updateCourseBadge(updated);
+      renderCourseStartPreview();
       hapticNotify('success');
-      showToast('✅ Настройки сохранены');
+      showToast('✅ Настройки сохранены, дни курса пересчитаны');
     } catch (err) {
+      if (err.code === 'STALE_INIT_DATA' || String(err.message).includes('STALE_INIT_DATA')) {
+        showAuthError(err);
+      }
       showToast('Ошибка: ' + err.message);
     }
   });
@@ -534,6 +642,11 @@ async function bootstrap() {
 
   try {
     const auth = await authenticate();
+    clearAuthError();
+    if (auth.settings) {
+      state.settings = auth.settings;
+      updateCourseBadge(auth.settings);
+    }
     document.getElementById('header-subtitle').textContent =
       auth.user && auth.user.first_name ? `Профиль: ${auth.user.first_name}` : 'Авторизован';
 
@@ -556,9 +669,7 @@ async function bootstrap() {
     document.getElementById('active-session-id').textContent = state.sessionId;
     renderPhasePills();
   } catch (err) {
-    const banner = document.getElementById('auth-banner');
-    banner.textContent = err.message;
-    banner.classList.remove('hidden');
+    showAuthError(err);
     document.getElementById('header-subtitle').textContent = 'Требуется подключение';
   }
 }
