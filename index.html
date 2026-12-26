@@ -175,9 +175,10 @@
             </div>
             <div>
               <label class="field-label" for="set-course-days">Дней курса</label>
-              <input id="set-course-days" class="input" type="number" min="1" max="30" />
+              <input id="set-course-days" class="input" type="number" min="1" max="60" />
             </div>
           </div>
+          <div id="course-start-preview" class="muted mt-8" style="font-size:12px;"></div>
           <div class="vitals-grid mt-8">
             <div>
               <label class="field-label" for="set-morning">Утро</label>
@@ -203,6 +204,6 @@
     <div id="toast" class="toast hidden"></div>
   </div>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=2"></script>
 </body>
 </html>
