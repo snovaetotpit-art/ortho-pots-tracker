@@ -1,13 +1,20 @@
 /**
  * api.js — Клиент к Google Apps Script Web App.
  * Использует Content-Type: text/plain;charset=utf-8 для исключения CORS preflight,
- * обменивает initData на короткоживущий sessionToken и хранит его только в памяти.
+ * обменивает initData на sessionToken, хранит его в SecureStorage/sessionStorage
+ * и продлевает через action: 'refresh' без повторной отправки старого initData.
  */
 import { getGasApiUrl } from './config.js';
-import { getRawInitData } from './telegram.js';
+import {
+  getRawInitData,
+  saveSessionStore,
+  loadSessionStore,
+  clearSessionStore,
+} from './telegram.js';
 
 let memorySessionToken = '';
 let memoryTokenExpiresAt = 0;
+let inFlightAuthPromise = null;
 
 async function postJsonTextPlain(bodyObj) {
   const url = getGasApiUrl();
@@ -17,6 +24,8 @@ async function postJsonTextPlain(bodyObj) {
 
   const resp = await fetch(url, {
     method: 'POST',
+    redirect: 'follow',
+    cache: 'no-store',
     headers: {
       'Content-Type': 'text/plain;charset=utf-8',
     },
@@ -35,24 +44,71 @@ async function postJsonTextPlain(bodyObj) {
   return json.data;
 }
 
-export async function authenticate() {
-  const initData = getRawInitData();
-  if (!initData) {
-    throw new Error('Откройте приложение внутри Telegram (initData отсутствует)');
-  }
-  const data = await postJsonTextPlain({
-    api: 'miniapp',
-    action: 'auth',
-    payload: { initData },
-  });
+async function applyAuthData(data) {
   memorySessionToken = data.sessionToken;
   memoryTokenExpiresAt = data.expiresAt || (Date.now() + 3600 * 1000);
+  await saveSessionStore({
+    token: memorySessionToken,
+    expiresAt: memoryTokenExpiresAt,
+  });
   return data;
 }
 
+export async function refreshSession(tokenToRefresh) {
+  const data = await postJsonTextPlain({
+    api: 'miniapp',
+    action: 'refresh',
+    token: tokenToRefresh,
+  });
+  return applyAuthData(data);
+}
+
+export async function authenticate(forceInitData = false) {
+  if (inFlightAuthPromise) return inFlightAuthPromise;
+
+  inFlightAuthPromise = (async () => {
+    if (!forceInitData) {
+      const stored = await loadSessionStore();
+      if (stored && stored.token && stored.expiresAt && Date.now() < stored.expiresAt - 30000) {
+        try {
+          return await refreshSession(stored.token);
+        } catch (e) {
+          await clearSessionStore();
+        }
+      }
+    }
+
+    const initData = getRawInitData();
+    if (!initData) {
+      const err = new Error('Откройте приложение внутри Telegram (initData отсутствует)');
+      err.code = 'EMPTY_INIT_DATA';
+      throw err;
+    }
+
+    const data = await postJsonTextPlain({
+      api: 'miniapp',
+      action: 'auth',
+      payload: { initData },
+    });
+    return applyAuthData(data);
+  })();
+
+  try {
+    return await inFlightAuthPromise;
+  } finally {
+    inFlightAuthPromise = null;
+  }
+}
+
 export async function apiCall(action, payload = {}) {
-  if (!memorySessionToken || Date.now() > memoryTokenExpiresAt - 60000) {
+  if (!memorySessionToken || Date.now() > memoryTokenExpiresAt - 30000) {
     await authenticate();
+  } else if (Date.now() > memoryTokenExpiresAt - 7200000) {
+    try {
+      await refreshSession(memorySessionToken);
+    } catch (e) {
+      await authenticate();
+    }
   }
 
   try {
@@ -63,8 +119,19 @@ export async function apiCall(action, payload = {}) {
       payload,
     });
   } catch (err) {
-    if (err.code === 'INTERNAL_ERROR' && String(err.message).includes('EXPIRED_SESSION_TOKEN')) {
-      await authenticate();
+    const msg = String(err.message || '');
+    const isTokenErr =
+      err.code === 'EXPIRED_SESSION_TOKEN' ||
+      err.code === 'INVALID_SESSION_TOKEN' ||
+      err.code === 'BAD_SESSION_SIGNATURE' ||
+      msg.includes('EXPIRED_SESSION_TOKEN') ||
+      msg.includes('INVALID_SESSION_TOKEN');
+
+    if (isTokenErr) {
+      memorySessionToken = '';
+      memoryTokenExpiresAt = 0;
+      await clearSessionStore();
+      await authenticate(true);
       return postJsonTextPlain({
         api: 'miniapp',
         action,
